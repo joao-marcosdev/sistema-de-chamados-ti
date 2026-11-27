@@ -17,8 +17,7 @@ app.MapPost("/api/chamados", (NovoChamado pedido) =>
         solicitante.Length is < 2 or > 80 || !PrioridadeValida(pedido.Prioridade))
         return Results.BadRequest(new { erro = "Revise título (3–100), descrição (5–2000), solicitante (2–80) e prioridade." });
 
-    var id = dados.Criar(titulo, descricao, solicitante, pedido.Prioridade!);
-    return Results.Created($"/api/chamados/{id}", new { id });
+    return dados.Criar(titulo, descricao, solicitante, pedido.Prioridade!);
 });
 
 app.MapPut("/api/chamados/{id:long}/atendimento", (long id, Atendimento pedido) =>
@@ -28,8 +27,15 @@ app.MapPut("/api/chamados/{id:long}/atendimento", (long id, Atendimento pedido) 
     if (tecnico.Length is < 2 or > 80 || nota.Length > 1000 || pedido.Versao < 1 ||
         !PrioridadeValida(pedido.Prioridade) || pedido.Status is not ("Em atendimento" or "Resolvido"))
         return Results.BadRequest(new { erro = "Confira técnico (2–80), status, prioridade e nota (até 1000 caracteres)." });
-    return dados.Atender(id, pedido with { Tecnico = tecnico, Nota = nota });
+    return dados.Atender(id, pedido with { Tecnico = tecnico, Nota = nota, Relatorio = pedido.Relatorio?.Trim() });
 });
+
+app.MapGet("/api/pessoas", () => dados.Pessoas());
+app.MapPost("/api/pessoas", (Cadastro pedido) => dados.Cadastrar(pedido));
+app.MapDelete("/api/pessoas/{id:long}", (long id) => dados.RemoverPessoa(id));
+app.MapGet("/api/historico", () => dados.HistoricoGeral());
+app.MapPost("/api/chamados/{id:long}/reabrir", (long id, Reabertura pedido) => dados.Reabrir(id, pedido));
+app.MapPost("/api/chamados/{id:long}/avaliar", (long id, Avaliacao pedido) => dados.Avaliar(id, pedido));
 
 app.Run();
 

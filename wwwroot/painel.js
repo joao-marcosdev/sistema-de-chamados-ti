@@ -24,12 +24,12 @@ function icone(nome) {
 document.querySelectorAll("[data-icon]").forEach(n => n.replaceWith(icone(n.dataset.icon)));
 
 const definicoes = [
-  ["Ativos","ticket","pink"], ["Resolvidos","check","blue"], ["Total","box","green"],
-  ["Abertos","layers","violet"], ["Em atendimento","clock","orange"], ["Prioridade alta","alert","magenta"]
+  ["Ativos","ticket"], ["Resolvidos","check"], ["Total","box"],
+  ["Abertos","layers"], ["Em atendimento","clock"], ["Prioridade alta","alert"]
 ];
-const cartoes = definicoes.map(([nome, simbolo, cor]) => {
+const cartoes = definicoes.map(([nome, simbolo]) => {
   const card = elemento("div", "", "kpi");
-  const selo = elemento("span", "", "selo " + cor);
+  const selo = elemento("span", "", "selo");
   selo.append(icone(simbolo));
   const texto = elemento("span", "", "kpitext");
   const numero = elemento("b", "—");
@@ -82,7 +82,7 @@ function barras(valores, nomes) {
   valores.forEach((v,i)=>{
     const x=49+i*59, y=base-v/(4*passo)*h;
     svg.append(svgNo("line",{x1:x-18,x2:x-18,y1:29,y2:base+5,class:"gridline"}));
-    if (v) svg.append(svgNo("rect",{x:x-6,y,width:35,height:base-y,rx:3,fill:i===0?"#d91b4e":"#616e89"}));
+    if (v) svg.append(svgNo("rect",{x:x-6,y,width:35,height:base-y,rx:3,fill:i===0?"#b02932":"#814548"}));
     textoSvg(svg,x+11,y+(base-y>18?14:-5),v,{class:"barvalue","text-anchor":"middle"});
     textoSvg(svg,x+12,base+15,nomes[i],{transform:`rotate(-44 ${x+12} ${base+15})`,"text-anchor":"end"});
   });
@@ -105,15 +105,15 @@ function curva(dados,dias) {
     const y=108-(v/(passo*4))*80;
     if(anterior){
       const meio=(anterior.x+x)/2;
-      svg.append(svgNo("path",{d:`M${anterior.x} ${anterior.y} C${meio} ${anterior.y},${meio} ${y},${x} ${y}`,fill:"none",stroke:"#f4be27","stroke-width":2.5}));
+      svg.append(svgNo("path",{d:`M${anterior.x} ${anterior.y} C${meio} ${anterior.y},${meio} ${y},${x} ${y}`,fill:"none",stroke:"#f47270","stroke-width":2.5}));
     }
-    svg.append(svgNo("circle",{cx:x,cy:y,r:2.2,fill:"#f4be27"}));
+    svg.append(svgNo("circle",{cx:x,cy:y,r:2.2,fill:"#f47270"}));
     anterior={x,y};
   });
   if(medias.every(x=>x===null)) textoSvg(svg,211,67,"Aguardando primeiro atendimento",{"text-anchor":"middle",class:"annotation"});
 }
 
-const coresPizza=["#1456d9","#5d6981","#d6dbe4"];
+const coresPizza=["#921d27","#d06b6d","#e0d5d5"];
 function pizza(id, valores, rotulos) {
   const total=valores.reduce((a,b)=>a+b,0);
   const caixa=el(id), svg=svgNo("svg",{viewBox:"0 0 180 160",role:"img","aria-label":rotulos.map((l,i)=>l+": "+valores[i]).join(", ")});
@@ -168,23 +168,64 @@ function rota() {
 }
 function atualizarResumo() {
   const pagina=rota();
-  if(!["solicitantes","tecnicos","relatorios"].includes(pagina)) return;
-  const campo=pagina==="tecnicos" ? "tecnico" : pagina==="solicitantes" ? "solicitante" : "status";
-  const totais=new Map();
-  for(const c of fila) {
-    const nome=c[campo];
-    if (nome) totais.set(nome,(totais.get(nome) || 0)+1);
-  }
-  const itens=[...totais].sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],"pt-BR"));
-  const area=el("lista-dados");
+  const area = el("lista-dados");
+  const cadastro = el("cadastro");
+  const tipo = pagina === "tecnicos" ? "tecnico" : "cliente";
+  cadastro.hidden = !["solicitantes", "tecnicos"].includes(pagina);
   area.replaceChildren();
-  if(!itens.length){area.append(elemento("p","Ainda não há registros para exibir.","empty"));return;}
-  for(const [nome,total] of itens) {
-    const linha=elemento("div","","summary-row");
-    linha.append(elemento("b",nome),elemento("span",total+" chamado"+(total===1?"":"s")));
-    area.append(linha);
+  if (!cadastro.hidden) {
+    cadastro.querySelector("button").textContent = tipo === "cliente" ? "Cadastrar cliente" : "Cadastrar técnico";
+    for (const pessoa of pessoas.filter(p => p.tipo === tipo)) {
+      const linha = elemento("div", "", "summary-row");
+      const remover = elemento("button", "Remover");
+      remover.setAttribute("aria-label", "Remover " + pessoa.nome);
+      remover.onclick = async () => {
+        if (!confirm("Remover " + pessoa.nome + " do cadastro ativo? O histórico dos chamados será preservado.")) return;
+        remover.disabled = true;
+        try {
+          await api("/api/pessoas/" + pessoa.id, "DELETE");
+          await carregar();
+          el("aviso").textContent = "Cadastro removido.";
+        } catch (e) { mostrarErro(e); remover.disabled = false; }
+      };
+      const campo = tipo === "cliente" ? "solicitante" : "tecnico";
+      const total = fila.filter(c => c[campo].toLocaleUpperCase("pt-BR") === pessoa.nome.toLocaleUpperCase("pt-BR")).length;
+      linha.append(elemento("b", pessoa.nome), elemento("span", total + (total === 1 ? " chamado" : " chamados")), remover);
+      area.append(linha);
+    }
+  } else if (pagina === "historico-geral") {
+    for (const evento of registros) {
+      const linha = elemento("button", "", "item registro");
+      linha.append(elemento("small", dataLocal.format(new Date(evento.registradoEm))),
+        elemento("strong", "#" + evento.chamadoId + " · " + evento.titulo), elemento("span", evento.mensagem));
+      linha.onclick = () => abrirDetalhes(evento.chamadoId).catch(mostrarErro);
+      area.append(linha);
+    }
+  } else if (pagina === "relatorios") {
+    for (const status of ["Aberto","Em atendimento","Resolvido"]) {
+      const linha = elemento("div", "", "summary-row");
+      linha.append(elemento("b", status), elemento("span", String(fila.filter(c => c.status === status).length)));
+      area.append(linha);
+    }
   }
+  if (!area.children.length) area.append(elemento("p", "Ainda não há registros para exibir.", "empty"));
 }
+
+el("cadastro").onsubmit = async evento => {
+  evento.preventDefault();
+  const form = evento.currentTarget;
+  const tipo = rota() === "tecnicos" ? "tecnico" : "cliente";
+  const botao = form.querySelector("button");
+  botao.disabled = true;
+  form.querySelector(".erro").textContent = "";
+  try {
+    await api("/api/pessoas", "POST", {tipo, nome:form.elements.nome.value});
+    form.reset();
+    await carregar();
+    el("aviso").textContent = "Cadastro salvo.";
+  } catch (e) { form.querySelector(".erro").textContent = e.message; }
+  finally { botao.disabled = false; }
+};
 const estreito=matchMedia("(max-width: 780px)");
 function menuVisivel(sim) {
   document.body.classList.toggle("menu-aberto", sim);
@@ -198,7 +239,9 @@ function navegar() {
   for(const a of linksMenu) {
     if(a===link) a.setAttribute("aria-current","page"); else a.removeAttribute("aria-current");
   }
-  const listagem=["relatorios","solicitantes","tecnicos"].includes(pagina);
+  el("cadastro").reset();
+  el("cadastro").querySelector(".erro").textContent="";
+  const listagem=["relatorios","solicitantes","tecnicos","historico-geral"].includes(pagina);
   const mostraFila=["chamados","em-atendimento","prioridade-alta","resolvidos"].includes(pagina);
   el("sec-fila").hidden=!mostraFila;
   el("dashboard").hidden=pagina!=="painel";

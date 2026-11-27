@@ -1,7 +1,7 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 
-public sealed class Banco
+public sealed partial class Banco
 {
     private readonly string conexao;
     // O primeiro evento é a abertura. O segundo marca o início do atendimento.
@@ -37,6 +37,7 @@ public sealed class Banco
         using var sql = db.CreateCommand();
         sql.CommandText = leitor.ReadToEnd();
         sql.ExecuteNonQuery();
+        MigrarCadastros(db);
     }
 
     private static Chamado Ler(SqliteDataReader r) => new(r.GetInt64(0), r.GetString(1), r.GetString(2),
@@ -74,10 +75,10 @@ public sealed class Banco
         sql.Transaction = tx;
         sql.CommandText = "SELECT registrado_em, mensagem FROM historico WHERE chamado_id = $id ORDER BY id";
         sql.Parameters.AddWithValue("$id", id);
-        using var leitor = sql.ExecuteReader();
         var historico = new List<Evento>();
-        while (leitor.Read()) historico.Add(new(leitor.GetString(0), leitor.GetString(1)));
-        return Results.Ok(new { chamado, historico });
+        using (var leitor = sql.ExecuteReader())
+            while (leitor.Read()) historico.Add(new(leitor.GetString(0), leitor.GetString(1)));
+        return Results.Ok(new { chamado, historico, conclusoes = LerConclusoes(db, tx, id) });
     }
 
     private static void Registrar(SqliteConnection db, SqliteTransaction tx, long id, string data, string mensagem)
@@ -93,10 +94,12 @@ public sealed class Banco
 
     private static string Agora() => DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
 
-    public long Criar(string titulo, string descricao, string solicitante, string prioridade)
+    public IResult Criar(string titulo, string descricao, string solicitante, string prioridade)
     {
         using var db = Abrir();
         using var tx = db.BeginTransaction();
+        var cliente = NomeParaChamado(db, tx, "cliente", solicitante);
+        if (cliente is null) return CadastroRemovido();
         using var sql = db.CreateCommand();
         sql.Transaction = tx;
         sql.CommandText = """
@@ -106,13 +109,13 @@ public sealed class Banco
         var data = Agora();
         sql.Parameters.AddWithValue("$titulo", titulo);
         sql.Parameters.AddWithValue("$descricao", descricao);
-        sql.Parameters.AddWithValue("$solicitante", solicitante);
+        sql.Parameters.AddWithValue("$solicitante", cliente);
         sql.Parameters.AddWithValue("$prioridade", prioridade);
         sql.Parameters.AddWithValue("$data", data);
         var id = (long)sql.ExecuteScalar()!;
-        Registrar(db, tx, id, data, $"Abertura por {solicitante}. Prioridade {prioridade}.");
+        Registrar(db, tx, id, data, $"Abertura por {cliente}. Prioridade {prioridade}.");
         tx.Commit();
-        return id;
+        return Results.Created($"/api/chamados/{id}", new { id });
     }
 
     public IResult Atender(long id, Atendimento pedido)
@@ -125,9 +128,11 @@ public sealed class Banco
             return Results.Conflict(new { erro = "Outra atualização foi salva. Feche e abra o chamado para ver a versão atual." });
         if (anterior.Status == "Resolvido" || (anterior.Status == "Aberto" && pedido.Status == "Resolvido"))
             return Results.BadRequest(new { erro = "Siga a ordem Aberto → Em atendimento → Resolvido." });
-        if (pedido.Status == "Resolvido" && string.IsNullOrWhiteSpace(pedido.Nota))
-            return Results.BadRequest(new { erro = "Descreva a solução antes de resolver o chamado." });
-        if (pedido.Tecnico == anterior.Tecnico && pedido.Status == anterior.Status &&
+        if (pedido.Status == "Resolvido" && (pedido.Relatorio?.Length ?? 0) is < 1 or > 4000)
+            return Results.BadRequest(new { erro = "Informe um relatório de conclusão com até 4000 caracteres." });
+        var tecnico = NomeParaChamado(db, tx, "tecnico", pedido.Tecnico!);
+        if (tecnico is null) return CadastroRemovido();
+        if (tecnico == anterior.Tecnico && pedido.Status == anterior.Status &&
             pedido.Prioridade == anterior.Prioridade && string.IsNullOrEmpty(pedido.Nota))
             return Results.BadRequest(new { erro = "Altere um campo ou escreva uma nota." });
 
@@ -137,14 +142,23 @@ public sealed class Banco
             UPDATE chamados SET tecnico = $tecnico, status = $status, prioridade = $prioridade,
                 versao = versao + 1 WHERE id = $id
             """;
-        sql.Parameters.AddWithValue("$tecnico", pedido.Tecnico!);
+        sql.Parameters.AddWithValue("$tecnico", tecnico);
         sql.Parameters.AddWithValue("$status", pedido.Status!);
         sql.Parameters.AddWithValue("$prioridade", pedido.Prioridade!);
         sql.Parameters.AddWithValue("$id", id);
         sql.ExecuteNonQuery();
-        var mensagem = $"Responsável: {pedido.Tecnico}. Status: {pedido.Status}. Prioridade: {pedido.Prioridade}.";
+        var mensagem = $"Responsável: {tecnico}. Status: {pedido.Status}. Prioridade: {pedido.Prioridade}.";
         if (!string.IsNullOrEmpty(pedido.Nota)) mensagem += $" Nota: {pedido.Nota}";
-        Registrar(db, tx, id, Agora(), mensagem);
+        var data = Agora();
+        if (pedido.Status == "Resolvido")
+        {
+            using var conclusao = Comando(db, tx, """
+                INSERT INTO conclusoes(chamado_id, tecnico, concluido_em, relatorio)
+                VALUES ($id, $tecnico, $data, $relatorio)
+                """, ("$id", id), ("$tecnico", tecnico), ("$data", data), ("$relatorio", pedido.Relatorio!));
+            conclusao.ExecuteNonQuery();
+        }
+        Registrar(db, tx, id, data, mensagem);
         tx.Commit();
         return Results.NoContent();
     }

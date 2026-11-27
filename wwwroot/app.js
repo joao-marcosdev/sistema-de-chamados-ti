@@ -4,6 +4,8 @@ const atender = el("form-atender");
 const dataLocal = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 let fila = [];
 let atual;
+let pessoas = [];
+let registros = [];
 
 function elemento(tag, texto, classe) {
   const node = document.createElement(tag);
@@ -52,10 +54,17 @@ function renderizar() {
 }
 
 function mostrarErro(e) { el("aviso").textContent = e.message; }
-async function carregar() { fila = await api("/api/chamados"); renderizar(); renderizarPainel(fila); }
+async function carregar() {
+  [fila, pessoas, registros] = await Promise.all(["/api/chamados", "/api/pessoas", "/api/historico"].map(url => api(url)));
+  for (const [id, tipo] of [["clientes-ativos","cliente"],["tecnicos-ativos","tecnico"]]) {
+    el(id).replaceChildren(...pessoas.filter(p => p.tipo === tipo).map(p => new Option(p.nome, p.nome)));
+  }
+  renderizar();
+  renderizarPainel(fila);
+}
 
 async function abrirDetalhes(id) {
-  const { chamado, historico } = await api(`/api/chamados/${id}`);
+  const { chamado, historico, conclusoes } = await api(`/api/chamados/${id}`);
   atual = chamado;
   el("protocolo").textContent = "Chamado #" + id;
   el("titulo-detalhes").textContent = chamado.titulo;
@@ -74,7 +83,22 @@ async function abrirDetalhes(id) {
   atender.elements.tecnico.value = chamado.tecnico;
   atender.elements.prioridade.value = chamado.prioridade;
   atender.elements.status.options[1].disabled = chamado.status === "Aberto";
-  atender.elements.nota.required = false;
+  mostrarCampoRelatorio();
+  el("conclusoes").replaceChildren();
+  for (const c of conclusoes) {
+    const artigo = elemento("article", "", "conclusao");
+    artigo.append(elemento("h3", "Relatório de conclusão"), elemento("small", c.tecnico + " · " + dataLocal.format(new Date(c.concluidoEm))),
+      elemento("p", c.relatorio || "Conclusão anterior à inclusão do relatório. Consulte o histórico do protocolo."));
+    if (c.estrelas) artigo.append(elemento("p", "Avaliação: " + c.estrelas + "/5" + (c.comentario ? " · " + c.comentario : "")));
+    if (c.reabertoEm) artigo.append(elemento("small", "Reaberto em " + dataLocal.format(new Date(c.reabertoEm))));
+    el("conclusoes").append(artigo);
+  }
+  for (const idForm of ["avaliar", "reabrir"]) {
+    const form = el(idForm);
+    form.reset();
+    form.querySelector(".erro").textContent = "";
+    form.hidden = chamado.status !== "Resolvido" || (idForm === "avaliar" && !!conclusoes[0]?.estrelas);
+  }
   atender.querySelector(".erro").textContent = "";
   el("detalhes").showModal();
 }
@@ -108,7 +132,19 @@ el("novo").onclick = () => {
 document.querySelectorAll(".fechar").forEach(b => b.onclick = () => b.closest("dialog").close());
 
 el("atualizar").onclick = () => carregar().then(() => el("aviso").textContent = "Fila atualizada.").catch(mostrarErro);
-atender.elements.status.onchange = () => atender.elements.nota.required = atender.elements.status.value === "Resolvido";
+function mostrarCampoRelatorio() {
+  const concluir = atender.elements.status.value === "Resolvido";
+  el("campo-relatorio").hidden = !concluir;
+  atender.elements.relatorio.required = concluir;
+  atender.elements.relatorio.disabled = !concluir;
+}
+atender.elements.status.onchange = mostrarCampoRelatorio;
+for (const acao of ["avaliar","reabrir"]) {
+  el(acao).onsubmit = e => enviar(e, dados => {
+    if (acao === "avaliar") dados.estrelas = Number(dados.estrelas);
+    return api(`/api/chamados/${atual.id}/${acao}`, "POST", {...dados, versao:atual.versao});
+  }, () => acao === "avaliar" ? "Avaliação registrada." : "Chamado reaberto e disponível na fila.");
+}
 novo.onsubmit = e => enviar(e, d => api("/api/chamados", "POST", d), r => `Chamado #${r.id} aberto.`);
 atender.onsubmit = e => enviar(e, d => api(`/api/chamados/${atual.id}/atendimento`, "PUT",
   { ...d, versao: atual.versao }), () => "Atendimento registrado.");

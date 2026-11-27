@@ -19,3 +19,25 @@ CREATE TABLE IF NOT EXISTS historico (
     mensagem TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_historico_chamado ON historico(chamado_id, id);
+
+CREATE TABLE IF NOT EXISTS pessoas (
+    id INTEGER PRIMARY KEY,
+    tipo TEXT NOT NULL CHECK (tipo IN ('cliente','tecnico')),
+    nome TEXT NOT NULL,
+    chave TEXT NOT NULL,
+    ativo INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0,1)),
+    UNIQUE(tipo, chave)
+);
+
+CREATE TABLE IF NOT EXISTS conclusoes (
+    id INTEGER PRIMARY KEY,
+    chamado_id INTEGER NOT NULL REFERENCES chamados(id),
+    tecnico TEXT NOT NULL,
+    concluido_em TEXT NOT NULL,
+    relatorio TEXT,
+    estrelas INTEGER CHECK (estrelas BETWEEN 1 AND 5),
+    comentario TEXT,
+    reaberto_em TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_conclusao_atual
+    ON conclusoes(chamado_id) WHERE reaberto_em IS NULL;
